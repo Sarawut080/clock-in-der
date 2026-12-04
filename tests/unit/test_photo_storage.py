@@ -1,59 +1,81 @@
+"""Unit tests for PhotoStorage magic-byte validation, size limits, and disk safety."""
+from __future__ import annotations
+
 import pytest
 
-from app.errors import ApiError
-from app.services import PhotoStorage
-from tests.helpers import JPEG, tiny_png
+from attendance.services import PhotoStorage
+from core.exceptions import ServiceError
+from tests.helpers import HEIC, JPEG, WEBP, tiny_png
 
 
-@pytest.mark.parametrize(
-    "content,ext",
-    [
-        (JPEG, ".jpg"),
-        (tiny_png(), ".png"),
-        (b"RIFF\x00\x00\x00\x00WEBPVP8 ", ".webp"),
-        (b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00", ".heic"),
-        (b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00", ".heic"),
-        (b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>", None),
-        (b"<html><script>alert(1)</script></html>", None),
-        (b"GIF89a....", None),
-        (b"MZ\x90\x00", None),
-        (b"", None),
-        (b"\xff\xd8", None),  # สั้นเกินไป ไม่ใช่ JPEG ครบ
-        (b"RIFF\x00\x00\x00\x00WAVEfmt ", None),
-        (b"\x00\x00\x00\x18ftypmp42", None),  # วิดีโอ MP4 ไม่ใช่รูป
-    ],
-)
-def test_detect_extension_uses_bytes_not_filename(content, ext):
-    assert PhotoStorage.detect_extension(content) == ext
+class TestPhotoStorage:
+    @pytest.mark.parametrize(
+        "payload,expected_ext",
+        [
+            (JPEG, ".jpg"),
+            (tiny_png(), ".png"),
+            (WEBP, ".webp"),
+            (HEIC, ".heic"),
+            (b"\x00\x00\x00\x18ftypmif1" + b"\x00" * 16, ".heic"),
+        ],
+    )
+    def test_accepts_valid_magic_bytes_and_writes_file(self, tmp_path, payload, expected_ext):
+        # Also verifies auto-mkdir when nested upload directory does not exist yet
+        target_dir = tmp_path / "nested" / "uploads"
+        assert not target_dir.exists()
 
+        storage = PhotoStorage(upload_dir=target_dir)
+        filename = storage.save(employee_id=7, content=payload)
 
-def test_save_names_file_by_detected_type(tmp_path):
-    storage = PhotoStorage(tmp_path)
-    name = storage.save(7, tiny_png())
-    assert name.startswith("7_") and name.endswith(".png")
-    assert (tmp_path / name).read_bytes() == tiny_png()
+        assert target_dir.is_dir()
+        assert filename.startswith("7_")
+        assert filename.endswith(expected_ext)
+        assert storage.exists(filename) is True
+        assert (target_dir / filename).read_bytes() == payload
 
+    @pytest.mark.parametrize(
+        "bad_payload",
+        [
+            b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+            b"<html><body>not an image</body></html>",
+            b"GIF89a\x01\x00\x01\x00\x00\x00\x00;",
+            b"MZ\x90\x00\x03\x00\x00\x00" + b"\x00" * 32,  # Windows PE/EXE
+            b"random plain text payload",
+        ],
+    )
+    def test_rejects_disallowed_file_types(self, tmp_path, bad_payload):
+        storage = PhotoStorage(upload_dir=tmp_path / "uploads")
+        with pytest.raises(ServiceError) as exc:
+            storage.save(employee_id=1, content=bad_payload)
+        assert exc.value.code == "INVALID_PHOTO"
+        assert exc.value.status == 400
 
-def test_save_rejects_non_image_and_leaves_no_file(tmp_path):
-    with pytest.raises(ApiError) as e:
-        PhotoStorage(tmp_path).save(1, b"<svg/>")
-    assert e.value.code == "INVALID_PHOTO"
-    assert list(tmp_path.iterdir()) == []
+    def test_rejects_empty_payload(self, tmp_path):
+        storage = PhotoStorage(upload_dir=tmp_path / "uploads")
+        with pytest.raises(ServiceError) as exc:
+            storage.save(employee_id=1, content=b"")
+        assert exc.value.code == "PHOTO_REQUIRED"
+        assert exc.value.status == 400
 
+    def test_enforces_10mb_limit(self, tmp_path):
+        storage = PhotoStorage(upload_dir=tmp_path / "uploads")
 
-def test_save_rejects_oversize(tmp_path):
-    with pytest.raises(ApiError) as e:
-        PhotoStorage(tmp_path).save(1, JPEG + b"\x00" * PhotoStorage.MAX_BYTES)
-    assert e.value.code == "PHOTO_TOO_LARGE"
-    assert list(tmp_path.iterdir()) == []
+        # Exactly 10 MB is allowed
+        exact_10mb = JPEG[:4] + b"\x00" * (PhotoStorage.MAX_BYTES - 4)
+        fname = storage.save(employee_id=3, content=exact_10mb)
+        assert storage.exists(fname) is True
+        storage.delete(fname)
+        assert storage.exists(fname) is False
 
+        # 10 MB + 1 byte is rejected with 413 PHOTO_TOO_LARGE
+        over_10mb = JPEG[:4] + b"\x00" * (PhotoStorage.MAX_BYTES - 3)
+        with pytest.raises(ServiceError) as exc:
+            storage.save(employee_id=3, content=over_10mb)
+        assert exc.value.code == "PHOTO_TOO_LARGE"
+        assert exc.value.status == 413
 
-def test_save_accepts_exactly_max(tmp_path):
-    content = JPEG + b"\x00" * (PhotoStorage.MAX_BYTES - len(JPEG))
-    assert len(content) == PhotoStorage.MAX_BYTES
-    assert PhotoStorage(tmp_path).save(1, content).endswith(".jpg")
-
-
-def test_filenames_are_unique(tmp_path):
-    s = PhotoStorage(tmp_path)
-    assert len({s.save(1, JPEG) for _ in range(20)}) == 20
+    def test_resolve_path_strips_directory_traversal(self, tmp_path):
+        storage = PhotoStorage(upload_dir=tmp_path / "uploads")
+        resolved = storage.resolve_path("../../etc/passwd")
+        assert resolved.parent == storage.upload_dir
+        assert resolved.name == "passwd"

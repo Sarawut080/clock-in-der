@@ -1,0 +1,44 @@
+{% extends "core/base.html" %}
+
+{% block title %}เข้าสู่ระบบ{% endblock %}
+
+{% block content %}
+  <main class="sheet">
+    <header class="masthead">
+      <h1>เข้าสู่ระบบ</h1>
+      <p class="muted">เลือกชื่อและใส่ PIN ของคุณ</p>
+    </header>
+
+    <!-- region ต้องมีใน DOM ตั้งแต่แรก แล้วค่อยใส่ข้อความ -->
+    <div class="notice" id="notice" role="alert">{% if notice_error %}{{ notice_error }}{% elif form.non_field_errors %}{% for err in form.non_field_errors %}{{ err }}{% endfor %}{% endif %}</div>
+
+    <form class="form" id="form" method="post" action="{% url 'login' %}" novalidate>
+      {% csrf_token %}
+      <div class="field-group">
+        <label for="employee">ชื่อของคุณ</label>
+        <select id="employee" name="{{ form.employee_id.html_name|default:'employee_id' }}" autocomplete="username" aria-describedby="employee-error"{% if form.employee_id.errors %} aria-invalid="true"{% endif %}>
+          {% for val, label in form.employee_id.field.choices %}
+            <option value="{{ val }}"{% if form.employee_id.value|stringformat:"s" == val|stringformat:"s" and val|stringformat:"s" != "" %} selected{% endif %}>{{ label }}</option>
+          {% empty %}
+            <option value="">เลือกชื่อ</option>
+          {% endfor %}
+        </select>
+        <p class="field-error" id="employee-error">{% if form.employee_id.errors %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg><span>{{ form.employee_id.errors.0 }}</span>{% endif %}</p>
+      </div>
+
+      <div class="field-group">
+        <label for="pin">PIN 6 หลัก</label>
+        <input class="pin-input" id="pin" name="{{ form.pin.html_name|default:'pin' }}" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6" aria-describedby="pin-error"{% if form.pin.errors %} aria-invalid="true"{% endif %}>
+        <p class="field-error" id="pin-error">{% if form.pin.errors %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg><span>{{ form.pin.errors.0 }}</span>{% endif %}</p>
+      </div>
+
+      <button class="btn btn-primary" id="submit" type="submit">เข้าสู่ระบบ</button>
+    </form>
+
+    <footer class="foot">
+      <nav aria-label="สลับหน้า">
+        <a class="btn" href="{% url 'register' %}">ยังไม่มีบัญชี? ลงทะเบียน</a>
+      </nav>
+    </footer>
+  </main>
+{% endblock %}

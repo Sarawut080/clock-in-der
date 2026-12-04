@@ -1,132 +1,157 @@
+"""Unit tests for PinHasher, clean_name, normalize_name, and AuthThrottle."""
+from __future__ import annotations
+
 import pytest
+from django.core.cache.backends.locmem import LocMemCache
 
-from app.auth import (
-    AuthService,
-    LoginThrottle,
-    MAX_FAILURES,
-    LOCK_SECONDS,
-    PinHasher,
-    RateLimiter,
-    SessionStore,
-    SESSION_SECONDS,
-    clean_name,
-)
-from app.errors import ApiError
-from app.mock_store import InMemoryEmployeeRepository
+from accounts.services import AuthThrottle, PinHasher, clean_name, normalize_name
 
 
-class Ticker:
-    def __init__(self):
-        self.t = 1_000_000.0
+# ---------- PinHasher ----------
 
-    def __call__(self):
+
+class TestPinHasher:
+    def test_hash_is_salted_and_verifies_valid_pin(self):
+        hasher = PinHasher()
+        h1 = hasher.hash("123456")
+        h2 = hasher.hash("123456")
+        assert h1 != h2
+        assert "$" in h1
+        assert hasher.verify("123456", h1) is True
+        assert hasher.verify("123456", h2) is True
+
+    def test_rejects_wrong_pin(self):
+        hasher = PinHasher()
+        stored = hasher.hash("123456")
+        assert hasher.verify("000000", stored) is False
+        assert hasher.verify("123457", stored) is False
+
+    @pytest.mark.parametrize(
+        "malformed",
+        [
+            None,
+            "",
+            "no-dollar-sign",
+            "a$b$c",
+            "not-hex$deadbeef",
+            "$deadbeef",
+            "deadbeef$",
+        ],
+    )
+    def test_malformed_hash_returns_false_without_raising(self, malformed):
+        hasher = PinHasher()
+        assert hasher.verify("123456", malformed) is False
+
+
+# ---------- clean_name & normalize_name ----------
+
+
+class TestNameNormalization:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("  สมชาย   ใจดี  ", "สมชาย ใจดี"),
+            ("\u200bสมหญิง\t\nรักงาน\r", "สมหญิง รักงาน"),
+            ("\x00\x07วิชัย\x1f ตั้งใจ", "วิชัย ตั้งใจ"),
+            ("", ""),
+            ("   \t\n  ", ""),
+            (None, ""),
+        ],
+    )
+    def test_clean_name_strips_control_chars_and_collapses_spaces(self, raw, expected):
+        assert clean_name(raw) == expected
+
+    def test_normalize_name_casefolds_and_collapses_spaces(self):
+        assert normalize_name("  Somchai   Jaidee ") == "somchai jaidee"
+        assert normalize_name("SOMCHAI JAIDEE") == normalize_name("somchai   jaidee")
+
+
+# ---------- AuthThrottle ----------
+
+
+class FakeTimer:
+    def __init__(self, start: float = 1_000_000.0) -> None:
+        self.t = start
+
+    def __call__(self) -> float:
         return self.t
 
-
-def test_hash_is_salted_and_verifies():
-    h = PinHasher()
-    a, b = h.hash("123456"), h.hash("123456")
-    assert a != b  # salt สุ่ม
-    assert h.verify("123456", a) and not h.verify("123457", a)
-    assert not h.verify("123456", None) and not h.verify("123456", "")
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
 
 
-def test_throttle_locks_after_max_failures_then_expires():
-    now = Ticker()
-    t = LoginThrottle(now)
-    for _ in range(MAX_FAILURES - 1):
-        t.record_failure(1)
-        assert not t.is_locked(1)
-    t.record_failure(1)
-    assert t.is_locked(1) and not t.is_locked(2)
-    now.t += LOCK_SECONDS - 1
-    assert t.is_locked(1)
-    now.t += 2
-    assert not t.is_locked(1)
-    t.record_failure(1)  # นับใหม่จาก 0 หลังปลดล็อก
-    assert not t.is_locked(1)
+def _make_throttle(timer: FakeTimer) -> AuthThrottle:
+    cache = LocMemCache("unit-throttle", {"OPTIONS": {"MAX_ENTRIES": 1000}})
+    cache.clear()
+    return AuthThrottle(cache_backend=cache, now=timer)
 
 
-def test_throttle_reset_on_success():
-    t = LoginThrottle(Ticker())
-    for _ in range(MAX_FAILURES - 1):
-        t.record_failure(1)
-    t.reset(1)
-    t.record_failure(1)
-    assert not t.is_locked(1)
+class TestAuthThrottle:
+    def test_employee_locks_on_5th_failure_and_unlocks_after_5_minutes(self):
+        timer = FakeTimer()
+        throttle = _make_throttle(timer)
 
+        for i in range(4):
+            locked = throttle.record_employee_failure(employee_id=1)
+            assert locked is False, f"Attempt {i + 1} should not lock"
+            assert throttle.is_employee_locked(1) is False
 
-def test_rate_limiter_sliding_window():
-    now = Ticker()
-    r = RateLimiter(limit=3, window_seconds=60, now=now)
-    for _ in range(3):
-        assert not r.blocked("ip")
-        r.record("ip")
-    assert r.blocked("ip") and not r.blocked("other")
-    now.t += 61
-    assert not r.blocked("ip")
+        assert throttle.record_employee_failure(employee_id=1) is True
+        assert throttle.is_employee_locked(1) is True
+        # Other employees are unaffected
+        assert throttle.is_employee_locked(2) is False
 
+        # Still locked at 4m59s
+        timer.advance(AuthThrottle.EMP_LOCK_SECONDS - 1)
+        assert throttle.is_employee_locked(1) is True
 
-def test_session_expires_and_is_purged():
-    now = Ticker()
-    s = SessionStore(now)
-    old = s.create(1)
-    assert s.employee_id(old) == 1
-    now.t += SESSION_SECONDS + 1
-    assert s.employee_id(old) is None
-    s.create(2)
-    assert old not in s._sessions
-    assert s.employee_id(None) is None and s.employee_id("nope") is None
+        # Unlocked at 5m00s
+        timer.advance(1)
+        assert throttle.is_employee_locked(1) is False
 
+    def test_employee_reset_clears_failure_counter_and_lock(self):
+        timer = FakeTimer()
+        throttle = _make_throttle(timer)
 
-def test_session_destroy():
-    s = SessionStore()
-    tok = s.create(1)
-    s.destroy(tok)
-    s.destroy(tok)  # ซ้ำได้ ไม่พัง
-    assert s.employee_id(tok) is None
+        for _ in range(5):
+            throttle.record_employee_failure(10)
+        assert throttle.is_employee_locked(10) is True
 
+        throttle.reset_employee(10)
+        assert throttle.is_employee_locked(10) is False
+        # Next single failure should not immediately re-lock
+        assert throttle.record_employee_failure(10) is False
 
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        ("  สมชาย   ใจดี ", "สมชาย ใจดี"),
-        ("ก\nข\tค", "ก ข ค"),
-        ("a​b", "ab"),  # zero-width space
-        ("x\x00y\x07", "xy"),
-        ("​​", ""),
-        (None, ""),
-    ],
-)
-def test_clean_name(raw, expected):
-    assert clean_name(raw) == expected
+    def test_ip_login_blocks_at_exact_20th_failure_and_expires_after_window(self):
+        timer = FakeTimer()
+        throttle = _make_throttle(timer)
+        ip = "192.168.1.50"
 
+        for i in range(19):
+            blocked = throttle.record_ip_login_failure(ip)
+            assert blocked is False, f"Failure {i + 1} should not block"
+            assert throttle.is_ip_login_blocked(ip) is False
 
-def make_service(**kw):
-    return AuthService(InMemoryEmployeeRepository(), PinHasher(), LoginThrottle(), SessionStore(), **kw)
+        assert throttle.record_ip_login_failure(ip) is True
+        assert throttle.is_ip_login_blocked(ip) is True
+        assert throttle.is_ip_login_blocked("192.168.1.51") is False
 
+        # After 10-minute sliding window, hits expire
+        timer.advance(AuthThrottle.IP_WINDOW_SECONDS + 1)
+        assert throttle.is_ip_login_blocked(ip) is False
 
-def test_service_ip_failed_login_limit_blocks_even_correct_pin():
-    svc = make_service(failed_logins=RateLimiter(3, 600))
-    seeded = svc._hasher.hash("123456")
-    for name in ("หนึ่ง", "สอง", "สาม", "สี่"):  # ได้ id 1–4
-        svc._employees.add(name, seeded)
-    for emp_id in (1, 2, 3):  # 3 บัญชีต่างกัน คนละ 1 ครั้ง ไม่ถึงเพดานต่อบัญชี
-        with pytest.raises(ApiError) as e:
-            svc.login(emp_id, "000000", "1.1.1.1")
-        assert e.value.code == "WRONG_PIN"
-    with pytest.raises(ApiError) as e:
-        svc.login(4, "123456", "1.1.1.1")  # PIN ถูก แต่ IP นี้ผิดมาเกินเพดานแล้ว
-    assert e.value.code == "LOCKED"
-    token, emp = svc.login(4, "123456", "2.2.2.2")  # IP อื่นไม่โดนผลกระทบ
-    assert emp.id == 4 and token
+    def test_ip_registration_blocks_at_exact_5th_registration(self):
+        timer = FakeTimer()
+        throttle = _make_throttle(timer)
+        ip = "10.0.0.7"
 
+        for i in range(4):
+            throttle.record_ip_registration(ip)
+            assert throttle.is_ip_register_blocked(ip) is False, f"Reg {i + 1} should not block"
 
-def test_service_register_ip_limit():
-    svc = make_service(registrations=RateLimiter(2, 600))
-    svc.register("คนหนึ่ง", "123456", "123456", "9.9.9.9")
-    svc.register("คนสอง", "123456", "123456", "9.9.9.9")
-    with pytest.raises(ApiError) as e:
-        svc.register("คนสาม", "123456", "123456", "9.9.9.9")
-    assert e.value.code == "TOO_MANY_REQUESTS"
-    svc.register("คนสาม", "123456", "123456", "8.8.8.8")
+        throttle.record_ip_registration(ip)
+        assert throttle.is_ip_register_blocked(ip) is True
+        assert throttle.is_ip_register_blocked("10.0.0.8") is False
+
+        timer.advance(AuthThrottle.IP_WINDOW_SECONDS + 1)
+        assert throttle.is_ip_register_blocked(ip) is False

@@ -1,0 +1,184 @@
+{% extends "core/base.html" %}
+{% load static %}
+
+{% block title %}แดชบอร์ด — บันทึกเวลาเข้า-ออกงาน{% endblock %}
+{% block body_class %}page-boss{% endblock %}
+
+{% block content %}
+  <main class="page">
+    <header class="bar">
+      <h1>แดชบอร์ด</h1>
+      <nav aria-label="สลับหน้า">
+        <a class="btn" href="{% url 'worker' %}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          ไปหน้าบันทึกเวลา
+        </a>
+        <form method="post" action="{% url 'logout' %}">
+          {% csrf_token %}
+          <button class="btn" id="logout-btn" type="submit">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+            ออกจากระบบ
+          </button>
+        </form>
+      </nav>
+    </header>
+
+    <!-- UC6 -->
+    <form class="filters" id="filter-form" method="get" action="{% url 'boss' %}" aria-label="กรองข้อมูล" novalidate>
+      <label class="field">ช่วงเวลา
+        <select id="period" name="{{ form.period.html_name|default:'period' }}">
+          {% if form.period.field.choices %}
+            {% for val, label in form.period.field.choices %}
+              <option value="{{ val }}"{% if form.period.value|default:'today' == val %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          {% else %}
+            <option value="today"{% if form.period.value|default:'today' == 'today' %} selected{% endif %}>วันนี้</option>
+            <option value="yesterday"{% if form.period.value == 'yesterday' %} selected{% endif %}>เมื่อวาน</option>
+            <option value="7"{% if form.period.value == '7' %} selected{% endif %}>7 วันล่าสุด</option>
+            <option value="30"{% if form.period.value == '30' %} selected{% endif %}>30 วันล่าสุด</option>
+            <option value="custom"{% if form.period.value == 'custom' %} selected{% endif %}>กำหนดเอง</option>
+          {% endif %}
+        </select>
+      </label>
+
+      <label class="field">พนักงาน
+        <select id="employee" name="{{ form.employee_id.html_name|default:'employee_id' }}">
+          <option value="">ทุกคน</option>
+          {% for emp in employees %}
+            <option value="{{ emp.id }}"{% if form.employee_id.value|stringformat:"s" == emp.id|stringformat:"s" %} selected{% endif %}>{{ emp.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <div class="range" id="custom-range" aria-label="ช่วงวันที่ที่กำหนดเอง"{% if form.period.value != 'custom' %} hidden{% endif %}>
+        <div class="field-group">
+          <label for="from">ตั้งแต่วันที่</label>
+          <input type="date" id="from" name="{{ form.date_from.html_name|default:'date_from' }}" value="{{ form.date_from.value|default:'' }}" aria-describedby="from-error"{% if form.date_from.errors %} aria-invalid="true"{% endif %}>
+          <p class="field-error" id="from-error">{% if form.date_from.errors %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg><span>{{ form.date_from.errors.0 }}</span>{% endif %}</p>
+        </div>
+        <div class="field-group">
+          <label for="to">ถึงวันที่</label>
+          <input type="date" id="to" name="{{ form.date_to.html_name|default:'date_to' }}" value="{{ form.date_to.value|default:'' }}" aria-describedby="to-error"{% if form.date_to.errors %} aria-invalid="true"{% endif %}>
+          <p class="field-error" id="to-error">{% if form.date_to.errors %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg><span>{{ form.date_to.errors.0 }}</span>{% endif %}</p>
+        </div>
+        <button class="btn btn-primary" type="submit">แสดงข้อมูล</button>
+      </div>
+    </form>
+
+    <div class="notice" id="notice" role="alert">{% if notice_error %}{{ notice_error }}{% elif form.non_field_errors %}{% for err in form.non_field_errors %}{{ err }}{% endfor %}{% endif %}</div>
+
+    <!-- UC5 -->
+    <section class="result-head" aria-live="polite">
+      <h2 id="result-title">{{ result_title }}</h2>
+      <dl class="kpis" id="counts">
+        <div class="kpi kpi-ok{% if not kpi.ok %} is-zero{% endif %}">
+          <dt>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>
+            ครบ 8 ชม.
+          </dt>
+          <dd class="num">{{ kpi.ok|default:0 }}<small> คน</small></dd>
+        </div>
+        <div class="kpi kpi-short{% if not kpi.short %} is-zero{% endif %}">
+          <dt>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            ไม่ครบ 8 ชม.
+          </dt>
+          <dd class="num">{{ kpi.short|default:0 }}<small> คน</small></dd>
+        </div>
+        <div class="kpi kpi-incomplete{% if not kpi.incomplete %} is-zero{% endif %}">
+          <dt>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+            ข้อมูลยังไม่ครบ
+          </dt>
+          <dd class="num">{{ kpi.incomplete|default:0 }}<small> คน</small></dd>
+        </div>
+      </dl>
+    </section>
+
+    <div id="table-wrap">
+      {% if rows %}
+        <table role="table">
+          <caption class="visually-hidden">สรุปเวลาเข้า-ออกงาน กดปุ่มดูรูปเพื่อดูรูปประกอบ</caption>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">วันที่</th>
+              <th scope="col" role="columnheader">ชื่อ</th>
+              <th scope="col" role="columnheader" class="col-num">เวลาเข้างาน</th>
+              <th scope="col" role="columnheader" class="col-num">เวลาออกงาน</th>
+              <th scope="col" role="columnheader">สถานะ</th>
+              <th scope="col" role="columnheader">รูปถ่าย</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {% for r in rows %}
+              <tr class="person" role="row">
+                <td class="c-date num" role="cell" data-label="วันที่">{{ r.date_label }}</td>
+                <td class="c-name" role="cell"><strong>{{ r.name }}</strong></td>
+                <td class="c-in col-num num" role="cell" data-label="เข้างาน">
+                  {% if r.first_in_label %}
+                    {{ r.first_in_label }}
+                  {% else %}
+                    <span><span aria-hidden="true">—</span><span class="visually-hidden">ไม่มีเวลาเข้างาน</span></span>
+                  {% endif %}
+                </td>
+                <td class="c-out col-num num" role="cell" data-label="ออกงาน">
+                  {% if r.last_out_label %}
+                    {{ r.last_out_label }}
+                  {% else %}
+                    <span><span aria-hidden="true">—</span><span class="visually-hidden">ยังไม่ออกงาน</span></span>
+                  {% endif %}
+                </td>
+                <td class="c-status" role="cell">
+                  <span class="badge badge-{{ r.status|lower }}">
+                    {% if r.status == 'OK' %}
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>
+                    {% elif r.status == 'SHORT' %}
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    {% else %}
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+                    {% endif %}
+                    {{ r.status_label }}
+                  </span>
+                </td>
+                <td class="c-photos" role="cell">
+                  <button
+                    class="photos-btn"
+                    type="button"
+                    aria-expanded="false"
+                    aria-controls="detail-{{ forloop.counter0 }}"
+                    aria-label="ดูรูป {{ r.events|length }} รูป ของ{{ r.name }}"
+                  >ดูรูป {{ r.events|length }} รูป</button>
+                </td>
+              </tr>
+              <tr class="detail" id="detail-{{ forloop.counter0 }}" role="row" hidden>
+                <td role="cell" colspan="6">
+                  <div class="photos">
+                    {% for ev in r.events %}
+                      <figure class="shot">
+                        {% if ev.photo_missing or not ev.photo_url %}
+                          <div class="missing"><span><strong>ไม่พบรูป</strong><br>ไฟล์รูปหายไปจากเครื่องเซิร์ฟเวอร์</span></div>
+                        {% else %}
+                          <img class="photo" src="{{ ev.photo_url }}" alt="{{ r.name }} {{ ev.type_label }} {{ ev.time_label }}" loading="lazy" data-date="{{ r.date_iso }}">
+                        {% endif %}
+                        <figcaption class="caption">{{ ev.type_label }} <strong class="num">{{ ev.time_label }}</strong></figcaption>
+                      </figure>
+                    {% endfor %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <div class="empty">
+          <strong>ไม่มีการบันทึกเวลาในช่วงที่เลือก</strong>
+          <span class="muted">ลองขยายช่วงวันที่ หรือเปลี่ยนพนักงานเป็น “ทุกคน”</span>
+        </div>
+      {% endif %}
+    </div>
+  </main>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'reports/js/boss.js' %}" defer></script>
+{% endblock %}
