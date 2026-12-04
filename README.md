@@ -7,12 +7,12 @@
 
 | ถ้าต้องการ… | ไปที่ |
 |---|---|
-| ตั้งฐานข้อมูลและเริ่มรันระบบ | [การติดตั้งและเริ่มใช้งาน](#การติดตั้งและเริ่มใช้งาน) |
-| ดูสิทธิ์การใช้งาน (Worker vs Boss) | [บทบาทและสิทธิ์การใช้งาน-rbac](#บทบาทและสิทธิ์การใช้งาน-rbac) |
-| คำสั่งดูแลระบบและทดสอบ | [คำสั่งที่ใช้บ่อย](#คำสั่งที่ใช้บ่อย) |
-| ดูโครงสร้าง 2-Layer MVT (`timeinout/` + 4 Apps) | [โครงสร้างโปรเจกต์-2-layer-django-52-mvt](#โครงสร้างโปรเจกต์-2-layer-django-52-mvt) |
-| อ่านสถาปัตยกรรม 3-Tier / 2-Layer MVT / ER / RDBMS | [`docs/architecture.md`](docs/architecture.md) |
-| ขึ้นเครื่องจริง (Deployment Plan) | [`docs/deployment-plan.md`](docs/deployment-plan.md) |
+| บทปฏิบัติการทีละขั้น (Clone → PostgreSQL → Cloudflare Tunnel) | [`docs/tutorials/01-setup-and-cloudflare-lab.md`](docs/tutorials/01-setup-and-cloudflare-lab.md) |
+| ศูนย์รวมเอกสารทั้งหมด (Diátaxis + ADR) | [`docs/README.md`](docs/README.md) |
+| สถาปัตยกรรม 3-Tier & 2-Layer Django MVT | [`docs/explanation/architecture.md`](docs/explanation/architecture.md) |
+| คู่มืออ้างอิง URLs / ER Diagram / `.env` / CLI | [`docs/reference/urls-database-and-env.md`](docs/reference/urls-database-and-env.md) |
+| คู่มือรันจริง Windows LAN (Waitress) | [`docs/how-to/deploy-windows-lan.md`](docs/how-to/deploy-windows-lan.md) |
+| บันทึกการตัดสินใจสถาปัตยกรรม (ADRs) | [`docs/decisions/ADR-001-django-2layer-mvt.md`](docs/decisions/ADR-001-django-2layer-mvt.md) |
 
 ---
 
@@ -167,9 +167,13 @@ clock-in-der/
 │   ├── urls.py                            # URL name: boss (/boss/)
 │   ├── templates/reports/                 # boss.html
 │   └── static/reports/                    # js/boss.js
-├── docs/
-│   ├── architecture.md                    # 3-Tier, 2-Layer MVT, MVT Lifecycle, ER Diagram, RDBMS Comparison
-│   └── deployment-plan.md                 # แผนติดตั้งบนเครื่องจริง Windows LAN
+├── docs/                                  # เอกสารมาตรฐาน Diátaxis + ADR
+│   ├── README.md                          # สารบัญกลางสำหรับนักศึกษา
+│   ├── tutorials/                         # 01-setup-and-cloudflare-lab.md
+│   ├── how-to/                            # manage-users-and-tests.md, deploy-windows-lan.md
+│   ├── explanation/                       # architecture.md (3-Tier + 2-Layer MVT)
+│   ├── reference/                         # urls-database-and-env.md (URLs, ER, .env, CLI)
+│   └── decisions/                         # ADR-001, ADR-002
 ├── scripts/
 │   ├── start-server.cmd                   # ASCII-only batch รัน Waitress WSGI (timeinout.wsgi:application)
 │   └── backup.ps1                         # สคริปต์สำรองฐานข้อมูลและรูปถ่าย
@@ -187,7 +191,7 @@ clock-in-der/
 - **BR2 / BR3 (เวลาเซิร์ฟเวอร์ & วันละ 1 รอบ):** ใช้เวลาจากเซิร์ฟเวอร์ (`Asia/Bangkok`) เท่านั้น ทำงานภายใต้ `@transaction.atomic` + `select_for_update()` ใน `attendance.services.ClockService` เพื่อป้องกัน race condition และห้ามลงเวลาซ้ำ
 - **BR4 (Append-Only Audit Trail):** Trigger `attendance_no_update_delete` ใน PostgreSQL (`attendance/migrations/0002_pg_trigger.py`) ป้องกัน `UPDATE` และ `DELETE` ระดับฐานข้อมูล พร้อมปิดสิทธิ์แก้ไข/ลบใน Django Admin (`attendance/admin.py`)
 - **BR6–BR8 (ความปลอดภัยบัญชี):** เข้ารหัส PIN ด้วย PBKDF2-HMAC-SHA256 (200,000 รอบ) ใน `accounts.services.PinHasher`, จำกัดการลองผิด (ล็อกบัญชี 5 ครั้ง / ล็อก IP 20 ครั้ง) ใน `AuthThrottle`, และ Functional Unique Index `idx_employees_name` (`accounts/migrations/0002_pg_constraints.py`) ป้องกันชื่อซ้ำหลังตัดช่องว่าง/ตัวพิมพ์เล็ก-ใหญ่
-- **HTTP Security & CSP:** บังคับ `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, CSRF Protection และ Strict CSP (`style-src 'self'`, `script-src 'self'`) ผ่าน `core.middleware.SecurityHeadersMiddleware`
+- **HTTP Security & CSP:** บังคับ `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, CSRF Protection และ Strict CSP (`style-src 'self'`, `script-src 'self'`) ผ่าน `core.middleware.SecurityHeadersMiddleware`
 
 ---
 
